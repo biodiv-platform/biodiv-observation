@@ -147,8 +147,12 @@ public class ESUtility {
 		List<MapOrMatchPhraseQuery> orMatchPhraseQueriesnew = new ArrayList<>();
 
 		try {
-			FilterPanelData esFilter = esService.getFilterLists(ObservationIndex.INDEX.getValue(),
-					ObservationIndex.TYPE.getValue());
+			// the filter panel lists are only read by the trait and custom field filters
+			boolean hasTraitOrCustomFilters = (traitParams != null && !traitParams.isEmpty())
+					|| (customParams != null && !customParams.isEmpty());
+			FilterPanelData esFilter = hasTraitOrCustomFilters
+					? esService.getFilterLists(ObservationIndex.INDEX.getValue(), ObservationIndex.TYPE.getValue())
+					: null;
 
 			// Species group
 			List<Object> groupId = cSTSOT(sGroup);
