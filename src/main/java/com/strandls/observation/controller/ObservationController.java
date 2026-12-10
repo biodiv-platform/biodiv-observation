@@ -605,7 +605,8 @@ public class ObservationController {
 				MapAggregationStatsResponse aggregationStatsResult = null;
 
 				if (offset == 0) {
-					if (showData.equals("false") && statsFilter.isEmpty()) {
+					// the map view returns only the geohash grid, so it skips the filter aggregations
+					if (showData.equals("false") && statsFilter.isEmpty() && !view.equalsIgnoreCase("map")) {
 						aggregationResult = observationListService.mapAggregate(index, type, sGroup, taxon, user,
 								userGroupList, webaddress, speciesName, mediaFilter, months, isFlagged, minDate,
 								maxDate, validate, traitParams, customParams, classificationid, mapSearchParams,
