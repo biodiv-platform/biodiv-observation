@@ -4,9 +4,11 @@
 package com.strandls.observation.service.Impl;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -23,6 +25,8 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.strandls.activity.pojo.RecoVoteActivity;
 import com.strandls.esmodule.controllers.EsServicesApi;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateData;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateRequest;
 import com.strandls.esmodule.pojo.TaxonomyUpdateData;
 import com.strandls.observation.dao.ObservationDAO;
 import com.strandls.observation.dao.RecommendationDao;
@@ -216,8 +220,8 @@ public class RecommendationServiceImpl implements RecommendationService {
 	}
 
 	/**
-	 * Builds the RecoIbp for a single recoId given the observation's full vote
-	 * list and a pre-fetched Recommendation lookup map, instead of querying
+	 * Builds the RecoIbp for a single recoId given the observation's full vote list
+	 * and a pre-fetched Recommendation lookup map, instead of querying
 	 * recommendation_vote/recommendation again.
 	 */
 	private RecoIbp buildRecoIbp(Long recoId, List<RecommendationVote> allVotesOnObservation,
@@ -293,8 +297,7 @@ public class RecommendationServiceImpl implements RecommendationService {
 				TaxonomyDefinition taxonomyDefinition = taxonomyService
 						.getTaxonomyConceptName(reco.getTaxonConceptId().toString());
 				scientificName = (taxonomyDefinition.getItalicisedForm() != null
-						&& !taxonomyDefinition.getItalicisedForm().isEmpty())
-								? taxonomyDefinition.getItalicisedForm()
+						&& !taxonomyDefinition.getItalicisedForm().isEmpty()) ? taxonomyDefinition.getItalicisedForm()
 								: taxonomyDefinition.getNormalizedForm();
 
 			} else {
@@ -1118,6 +1121,83 @@ public class RecommendationServiceImpl implements RecommendationService {
 
 		try {
 			esServicesApi.updateObservation(updateData);
+		} catch (com.strandls.esmodule.ApiException e) {
+			logger.error("Exception in es update: {}", e.getMessage(), e);
+		} catch (Exception e) {
+			logger.error("Exception in async update: {}", e.getMessage(), e);
+		}
+	}
+
+	public void handleBulkTaxonUpdate(TaxonomyBulkUpdateRequest updateData) {
+		Set<Long> taxonIds = new LinkedHashSet<>();
+		List<TaxonomyBulkUpdateData> newUpdates = new ArrayList<>();
+		List<Long> newIds = new ArrayList<>();
+		if (updateData.getRecoIds() != null) {
+			taxonIds.addAll(updateData.getRecoIds());
+		}
+		if (updateData.getUpdates() != null) {
+			for (TaxonomyBulkUpdateData update : updateData.getUpdates()) {
+				if (update.getTransferSynonymIds() != null) {
+					update.getTransferSynonymIds().stream().filter(Objects::nonNull).forEach(taxonIds::add);
+				}
+			}
+		}
+
+		List<Recommendation> recos = taxonIds.isEmpty() ? Collections.emptyList()
+				: recoDao.findByTaxonIds(new ArrayList<>(taxonIds));
+		Map<Long, Recommendation> recoMapping = new HashMap<>();
+		List<Long> recoIds = new ArrayList<>();
+		for (Recommendation reco : recos) {
+			recoMapping.put(reco.getTaxonConceptId(), reco);
+		}
+		for (TaxonomyBulkUpdateData update : updateData.getUpdates()) {
+			if (recoMapping.containsKey(update.getTargetId())) {
+				Recommendation reco = recoMapping.get(update.getTargetId());
+				if (update.getName() != null) {
+					reco.setName(update.getName());
+					reco.setLowercaseName(update.getName().toLowerCase());
+					reco.setCanonicalName(update.getCanonicalForm());
+
+					reco = recoDao.update(reco);
+					update.setScientificName(reco.getName());
+				}
+				if (update.getStatus() != null) {
+					Long acceptedNameId = "ACCEPTED".equals(update.getStatus()) ? update.getTargetId()
+							: update.getNewId();
+					reco.setAcceptedNameId(acceptedNameId);
+
+					reco = recoDao.update(reco);
+
+					if (update.getTransferSynonymIds() != null) {
+						for (Long syn : update.getTransferSynonymIds()) {
+
+							if (recoMapping.containsKey(syn)) {
+								Recommendation transferReco = recoMapping.get(syn);
+								transferReco.setAcceptedNameId(update.getNewId());
+								transferReco = recoDao.update(transferReco);
+								TaxonomyBulkUpdateData newUpdate = new TaxonomyBulkUpdateData();
+								newUpdate.setTargetId(syn);
+								newUpdate.setNewId(update.getNewId());
+								newUpdate.setRecoId(transferReco.getId());
+								newUpdates.add(newUpdate);
+								newIds.add(syn);
+							}
+
+						}
+
+					}
+				} else if (update.getNewId() != null) {
+					reco.setAcceptedNameId(update.getNewId());
+
+					reco = recoDao.update(reco);
+				}
+				update.setRecoId(recoMapping.get(update.getTargetId()).getId());
+				recoIds.add(recoMapping.get(update.getTargetId()).getId());
+			}
+			
+		}
+		try {
+			esServicesApi.updateBulkObservation(updateData);
 		} catch (com.strandls.esmodule.ApiException e) {
 			logger.error("Exception in es update: {}", e.getMessage(), e);
 		} catch (Exception e) {
