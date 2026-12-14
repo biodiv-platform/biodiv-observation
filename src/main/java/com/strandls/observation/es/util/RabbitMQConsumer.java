@@ -55,11 +55,12 @@ public class RabbitMQConsumer {
 	}
 
 	/**
-	 * Subscribes both consumers and, since topology recovery is disabled on
-	 * the shared {@link Connection} (see {@link com.strandls.observation.RabbitMqConnection}),
-	 * re-subscribes them itself whenever the connection recovers from a drop -
-	 * the broker forgets consumer registrations on disconnect, so this is a
-	 * plain re-subscribe rather than a duplicate.
+	 * Subscribes both consumers and, since topology recovery is disabled on the
+	 * shared {@link Connection} (see
+	 * {@link com.strandls.observation.RabbitMqConnection}), re-subscribes them
+	 * itself whenever the connection recovers from a drop - the broker forgets
+	 * consumer registrations on disconnect, so this is a plain re-subscribe rather
+	 * than a duplicate.
 	 */
 	public void startConsuming() throws Exception {
 		elasticUpdate();
@@ -103,21 +104,22 @@ public class RabbitMQConsumer {
 	}
 
 	public void listenToTaxonomyEvents() throws Exception {
-	    DeliverCallback deliverCallback = (consumerTag, delivery) -> {
-	        String message = new String(delivery.getBody(), "UTF-8");
-	        System.out.println("----[OBSERVATION TAXONOMY EVENT]----");
-	        System.out.println("Received: " + message);
+		DeliverCallback deliverCallback = (consumerTag, delivery) -> {
+			String message = new String(delivery.getBody(), "UTF-8");
+			System.out.println("----[OBSERVATION TAXONOMY EVENT]----");
+			System.out.println("Received: " + message);
 
-	        JsonNode node = objectMapper.readTree(message);
+			JsonNode node = objectMapper.readTree(message);
 
-	        if (node.has("updates")) {
-	            TaxonomyBulkUpdateRequest bulkRequest = objectMapper.readValue(message, TaxonomyBulkUpdateRequest.class);
-	            recoService.handleBulkTaxonUpdate(bulkRequest);
-	        } else {
-	            TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
-	            recoService.handleTaxonByName(event);
-	        }
-	    };
+			if (node.has("updates")) {
+				TaxonomyBulkUpdateRequest bulkRequest = objectMapper.readValue(message,
+						TaxonomyBulkUpdateRequest.class);
+				recoService.handleBulkTaxonUpdate(bulkRequest);
+			} else {
+				TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
+				recoService.handleTaxonByName(event);
+			}
+		};
 
 		getConsumerChannel().basicConsume(TAXONOMY_QUEUE, true, deliverCallback, consumerTag -> {
 		});

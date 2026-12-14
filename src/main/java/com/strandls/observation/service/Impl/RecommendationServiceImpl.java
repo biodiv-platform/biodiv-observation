@@ -192,8 +192,8 @@ public class RecommendationServiceImpl implements RecommendationService {
 
 	/**
 	 * Same as {@link #batchFetchRecommendations(List, Long)} but runs on a
-	 * caller-provided session, so it can be combined with other queries on a
-	 * single pooled connection instead of each opening its own.
+	 * caller-provided session, so it can be combined with other queries on a single
+	 * pooled connection instead of each opening its own.
 	 */
 	private Map<Long, Recommendation> batchFetchRecommendations(Session session, List<RecommendationVote> votes,
 			Long extraRecoId) {
@@ -1192,7 +1192,7 @@ public class RecommendationServiceImpl implements RecommendationService {
 				update.setRecoId(recoMapping.get(update.getTargetId()).getId());
 				recoIds.add(recoMapping.get(update.getTargetId()).getId());
 			}
-			
+
 		}
 		try {
 			esServicesApi.updateBulkObservation(updateData);
