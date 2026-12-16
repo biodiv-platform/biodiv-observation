@@ -490,6 +490,11 @@ public class ObservationController {
 
 		try {
 
+			// Reject before querying: ES would fail every search and aggregation for this request anyway
+			if (!ESUtility.isValidDate(minDate) || !ESUtility.isValidDate(maxDate)
+					|| !ESUtility.isValidDate(createdOnMinDate) || !ESUtility.isValidDate(createdOnMaxDate))
+				return Response.status(Status.BAD_REQUEST).entity("Invalid date filter").build();
+
 			if (max > 50)
 				max = 50;
 
@@ -600,7 +605,8 @@ public class ObservationController {
 				MapAggregationStatsResponse aggregationStatsResult = null;
 
 				if (offset == 0) {
-					if (showData.equals("false") && statsFilter.isEmpty()) {
+					// the map view returns only the geohash grid, so it skips the filter aggregations
+					if (showData.equals("false") && statsFilter.isEmpty() && !view.equalsIgnoreCase("map")) {
 						aggregationResult = observationListService.mapAggregate(index, type, sGroup, taxon, user,
 								userGroupList, webaddress, speciesName, mediaFilter, months, isFlagged, minDate,
 								maxDate, validate, traitParams, customParams, classificationid, mapSearchParams,
