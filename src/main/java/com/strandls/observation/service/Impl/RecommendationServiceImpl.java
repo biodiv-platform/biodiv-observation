@@ -4,9 +4,11 @@
 package com.strandls.observation.service.Impl;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -23,6 +25,8 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.strandls.activity.pojo.RecoVoteActivity;
 import com.strandls.esmodule.controllers.EsServicesApi;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateData;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateRequest;
 import com.strandls.esmodule.pojo.TaxonomyUpdateData;
 import com.strandls.observation.dao.ObservationDAO;
 import com.strandls.observation.dao.RecommendationDao;
@@ -189,8 +193,8 @@ public class RecommendationServiceImpl implements RecommendationService {
 
 	/**
 	 * Same as {@link #batchFetchRecommendations(List, Long)} but runs on a
-	 * caller-provided session, so it can be combined with other queries on a
-	 * single pooled connection instead of each opening its own.
+	 * caller-provided session, so it can be combined with other queries on a single
+	 * pooled connection instead of each opening its own.
 	 */
 	private Map<Long, Recommendation> batchFetchRecommendations(Session session, List<RecommendationVote> votes,
 			Long extraRecoId) {
@@ -216,8 +220,8 @@ public class RecommendationServiceImpl implements RecommendationService {
 	}
 
 	/**
-	 * Builds the RecoIbp for a single recoId given the observation's full vote
-	 * list and a pre-fetched Recommendation lookup map, instead of querying
+	 * Builds the RecoIbp for a single recoId given the observation's full vote list
+	 * and a pre-fetched Recommendation lookup map, instead of querying
 	 * recommendation_vote/recommendation again.
 	 */
 	private RecoIbp buildRecoIbp(Long recoId, List<RecommendationVote> allVotesOnObservation,
@@ -293,8 +297,7 @@ public class RecommendationServiceImpl implements RecommendationService {
 				TaxonomyDefinition taxonomyDefinition = taxonomyService
 						.getTaxonomyConceptName(reco.getTaxonConceptId().toString());
 				scientificName = (taxonomyDefinition.getItalicisedForm() != null
-						&& !taxonomyDefinition.getItalicisedForm().isEmpty())
-								? taxonomyDefinition.getItalicisedForm()
+						&& !taxonomyDefinition.getItalicisedForm().isEmpty()) ? taxonomyDefinition.getItalicisedForm()
 								: taxonomyDefinition.getNormalizedForm();
 
 			} else {
@@ -1123,6 +1126,118 @@ public class RecommendationServiceImpl implements RecommendationService {
 		} catch (Exception e) {
 			logger.error("Exception in async update: {}", e.getMessage(), e);
 		}
+	}
+
+	public void handleBulkTaxonUpdate(TaxonomyBulkUpdateRequest updateData) {
+		if (updateData == null || updateData.getUpdates() == null || updateData.getUpdates().isEmpty()) {
+			logger.warn("Bulk taxonomy update received without any updates, skipping");
+			return;
+		}
+
+		// Taxon ids (not recommendation ids): used to load the recommendations here and
+		// by esmodule to select which observation documents to update
+		Set<Long> taxonIds = new LinkedHashSet<>();
+		if (updateData.getRecoIds() != null) {
+			updateData.getRecoIds().stream().filter(Objects::nonNull).forEach(taxonIds::add);
+		}
+		for (TaxonomyBulkUpdateData update : updateData.getUpdates()) {
+			if (update == null) {
+				continue;
+			}
+			if (update.getTargetId() != null) {
+				taxonIds.add(update.getTargetId());
+			}
+			if (update.getTransferSynonymIds() != null) {
+				update.getTransferSynonymIds().stream().filter(Objects::nonNull).forEach(taxonIds::add);
+			}
+		}
+
+		List<Recommendation> recos = taxonIds.isEmpty() ? Collections.emptyList()
+				: recoDao.findByTaxonIds(new ArrayList<>(taxonIds));
+		if (recos == null) {
+			logger.error("Could not load recommendations for taxon ids {}, only the search index will be updated",
+					taxonIds);
+			recos = Collections.emptyList();
+		}
+		Map<Long, Recommendation> recoMapping = new HashMap<>();
+		for (Recommendation reco : recos) {
+			recoMapping.put(reco.getTaxonConceptId(), reco);
+		}
+
+		// Each update is followed by the entries for the synonyms it moves, so the
+		// index applies them in the same order as the database
+		List<TaxonomyBulkUpdateData> allUpdates = new ArrayList<>();
+		for (TaxonomyBulkUpdateData update : updateData.getUpdates()) {
+			if (update == null) {
+				continue;
+			}
+			allUpdates.add(update);
+
+			Recommendation reco = recoMapping.get(update.getTargetId());
+			if (reco != null) {
+				if (update.getName() != null) {
+					reco.setName(update.getName());
+					reco.setLowercaseName(update.getName().toLowerCase());
+					reco.setCanonicalName(update.getCanonicalForm());
+
+					reco = recoDao.update(reco);
+					update.setScientificName(reco.getName());
+				}
+				if (update.getStatus() != null) {
+					Long acceptedNameId = "ACCEPTED".equals(update.getStatus()) ? update.getTargetId()
+							: update.getNewId();
+					reco.setAcceptedNameId(acceptedNameId);
+
+					reco = recoDao.update(reco);
+				} else if (update.getNewId() != null) {
+					reco.setAcceptedNameId(update.getNewId());
+
+					reco = recoDao.update(reco);
+				}
+				update.setRecoId(reco.getId());
+			}
+
+			allUpdates.addAll(transferSynonyms(update, recoMapping));
+		}
+
+		updateData.setUpdates(allUpdates);
+		updateData.setRecoIds(new ArrayList<>(taxonIds));
+
+		try {
+			esServicesApi.updateBulkObservation(updateData);
+		} catch (com.strandls.esmodule.ApiException e) {
+			logger.error("Exception in es update: {}", e.getMessage(), e);
+		} catch (Exception e) {
+			logger.error("Exception in async update: {}", e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * Points the synonyms moved by this update to their new accepted name and
+	 * returns one index update per moved synonym.
+	 */
+	private List<TaxonomyBulkUpdateData> transferSynonyms(TaxonomyBulkUpdateData update,
+			Map<Long, Recommendation> recoMapping) {
+		List<TaxonomyBulkUpdateData> synonymUpdates = new ArrayList<>();
+		if (update.getTransferSynonymIds() == null || update.getNewId() == null) {
+			return synonymUpdates;
+		}
+
+		for (Long synonymId : update.getTransferSynonymIds()) {
+			Recommendation synonymReco = recoMapping.get(synonymId);
+			if (synonymReco == null) {
+				continue;
+			}
+			synonymReco.setAcceptedNameId(update.getNewId());
+			synonymReco = recoDao.update(synonymReco);
+
+			TaxonomyBulkUpdateData synonymUpdate = new TaxonomyBulkUpdateData();
+			synonymUpdate.setTargetId(synonymId);
+			synonymUpdate.setNewId(update.getNewId());
+			synonymUpdate.setRecoId(synonymReco.getId());
+			synonymUpdates.add(synonymUpdate);
+		}
+		return synonymUpdates;
 	}
 
 	private void handleStatusUpdate(TaxonomyUpdateData updateData) {

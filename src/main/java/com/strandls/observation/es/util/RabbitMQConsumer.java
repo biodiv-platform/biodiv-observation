@@ -5,7 +5,7 @@ package com.strandls.observation.es.util;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.AMQP.BasicProperties;
 import com.rabbitmq.client.Channel;
@@ -13,6 +13,7 @@ import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.DeliverCallback;
 import com.rabbitmq.client.Recoverable;
 import com.rabbitmq.client.RecoveryListener;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateRequest;
 import com.strandls.esmodule.pojo.TaxonomyUpdateData;
 import com.strandls.observation.service.Impl.RecommendationServiceImpl;
 
@@ -54,11 +55,12 @@ public class RabbitMQConsumer {
 	}
 
 	/**
-	 * Subscribes both consumers and, since topology recovery is disabled on
-	 * the shared {@link Connection} (see {@link com.strandls.observation.RabbitMqConnection}),
-	 * re-subscribes them itself whenever the connection recovers from a drop -
-	 * the broker forgets consumer registrations on disconnect, so this is a
-	 * plain re-subscribe rather than a duplicate.
+	 * Subscribes both consumers and, since topology recovery is disabled on the
+	 * shared {@link Connection} (see
+	 * {@link com.strandls.observation.RabbitMqConnection}), re-subscribes them
+	 * itself whenever the connection recovers from a drop - the broker forgets
+	 * consumer registrations on disconnect, so this is a plain re-subscribe rather
+	 * than a duplicate.
 	 */
 	public void startConsuming() throws Exception {
 		elasticUpdate();
@@ -104,11 +106,24 @@ public class RabbitMQConsumer {
 	public void listenToTaxonomyEvents() throws Exception {
 		DeliverCallback deliverCallback = (consumerTag, delivery) -> {
 			String message = new String(delivery.getBody(), "UTF-8");
-			System.out.println("----[OBSERVATION TAXONOMY EVENT]----");
-			System.out.println("Received: " + message);
-			TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
-			recoService.handleTaxonByName(event);
 
+			// An exception escaping this callback closes the channel, which is shared with
+			// the observation queue, and stops both consumers
+			try {
+				JsonNode node = objectMapper.readTree(message);
+
+				if (node.hasNonNull("updates")) {
+					TaxonomyBulkUpdateRequest bulkRequest = objectMapper.readValue(message,
+							TaxonomyBulkUpdateRequest.class);
+					recoService.handleBulkTaxonUpdate(bulkRequest);
+				} else {
+					TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
+					recoService.handleTaxonByName(event);
+				}
+			} catch (Exception e) {
+				// Auto-acked, so the message is not redelivered: log it in full
+				logger.error("[{}] Failed to process taxonomy event, skipping it: {}", SERVICE_NAME, message, e);
+			}
 		};
 
 		getConsumerChannel().basicConsume(TAXONOMY_QUEUE, true, deliverCallback, consumerTag -> {
