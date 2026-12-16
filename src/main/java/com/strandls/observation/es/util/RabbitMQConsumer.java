@@ -106,18 +106,23 @@ public class RabbitMQConsumer {
 	public void listenToTaxonomyEvents() throws Exception {
 		DeliverCallback deliverCallback = (consumerTag, delivery) -> {
 			String message = new String(delivery.getBody(), "UTF-8");
-			System.out.println("----[OBSERVATION TAXONOMY EVENT]----");
-			System.out.println("Received: " + message);
 
-			JsonNode node = objectMapper.readTree(message);
+			// An exception escaping this callback closes the channel, which is shared with
+			// the observation queue, and stops both consumers
+			try {
+				JsonNode node = objectMapper.readTree(message);
 
-			if (node.has("updates")) {
-				TaxonomyBulkUpdateRequest bulkRequest = objectMapper.readValue(message,
-						TaxonomyBulkUpdateRequest.class);
-				recoService.handleBulkTaxonUpdate(bulkRequest);
-			} else {
-				TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
-				recoService.handleTaxonByName(event);
+				if (node.hasNonNull("updates")) {
+					TaxonomyBulkUpdateRequest bulkRequest = objectMapper.readValue(message,
+							TaxonomyBulkUpdateRequest.class);
+					recoService.handleBulkTaxonUpdate(bulkRequest);
+				} else {
+					TaxonomyUpdateData event = objectMapper.readValue(message, TaxonomyUpdateData.class);
+					recoService.handleTaxonByName(event);
+				}
+			} catch (Exception e) {
+				// Auto-acked, so the message is not redelivered: log it in full
+				logger.error("[{}] Failed to process taxonomy event, skipping it: {}", SERVICE_NAME, message, e);
 			}
 		};
 
